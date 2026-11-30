@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { getApiKey, getTeamsMap, CURRENT_SEASON } from "@/lib/balldontlie";
+import { getApiKey, getTeamsMap, getDraftYears, CURRENT_SEASON } from "@/lib/balldontlie";
 import { cached, TTL } from "@/lib/api-cache";
 
 const BASE_URL = "https://api.balldontlie.io/v1";
@@ -53,36 +53,6 @@ interface LeaderEntry {
   draft_year?: number | null;
 }
 
-// Fetch draft_year for a set of player IDs (batched, 100 per request)
-async function fetchDraftYears(
-  playerIds: number[],
-  apiKey: string,
-): Promise<Map<number, number | null>> {
-  const map = new Map<number, number | null>();
-  const cacheKey = `draft-years-${[...playerIds].sort().join(",")}`;
-  const cached_data = await cached<{ id: number; draft_year: number | null }[]>(
-    cacheKey, TTL.DAY,
-    async () => {
-      const results: { id: number; draft_year: number | null }[] = [];
-      // BallDontLie allows up to 100 player_ids[] per request
-      for (let i = 0; i < playerIds.length; i += 100) {
-        const batch = playerIds.slice(i, i + 100);
-        const url = new URL(`${BASE_URL}/players`);
-        for (const id of batch) url.searchParams.append("player_ids[]", String(id));
-        url.searchParams.set("per_page", "100");
-        const res = await fetch(url.toString(), { headers: { Authorization: apiKey } });
-        if (!res.ok) continue;
-        const json = await res.json();
-        const players: { id: number; draft_year: number | null }[] = json.data ?? [];
-        results.push(...players.map(p => ({ id: p.id, draft_year: p.draft_year ?? null })));
-      }
-      return results;
-    },
-  );
-  for (const p of cached_data) map.set(p.id, p.draft_year);
-  return map;
-}
-
 interface RawLeader {
   player: {
     id: number;
@@ -90,6 +60,7 @@ interface RawLeader {
     last_name: string;
     position: string;
     team_id: number;
+    draft_year?: number | null;
   };
   value: number;
   rank: number;
@@ -201,6 +172,7 @@ async function fetchComputedLeaders(
         value: Math.round(value * 10) / 10,
         games_played: data.games_played,
         rank: 0,
+        draft_year: data.player.draft_year,
       });
     }
 
@@ -214,7 +186,7 @@ async function fetchComputedLeaders(
 
 interface RawStat {
   pts: number; reb: number; ast: number; blk: number; stl: number; min: string;
-  player: { id: number; first_name: string; last_name: string; position: string; team_id: number };
+  player: { id: number; first_name: string; last_name: string; position: string; team_id: number; draft_year?: number | null };
 }
 
 async function fetchRollingLeaders(
@@ -306,6 +278,7 @@ async function fetchRollingLeaders(
         value: Math.round(avg * 10) / 10,
         games_played: data.games,
         rank: 0,
+        draft_year: data.player.draft_year,
       });
     }
 
@@ -315,13 +288,17 @@ async function fetchRollingLeaders(
   });
 }
 
-async function enrichWithDraftYears(
-  entries: LeaderEntry[],
-  apiKey: string,
-): Promise<LeaderEntry[]> {
-  const ids = entries.map(e => e.player_id);
-  const draftYears = await fetchDraftYears(ids, apiKey).catch(() => new Map<number, number | null>());
-  return entries.map(e => ({ ...e, draft_year: draftYears.get(e.player_id) ?? null }));
+// BallDontLie rows already carry draft_year; only look up entries that lack it
+// (e.g. results cached before the field was kept).
+async function enrichWithDraftYears(entries: LeaderEntry[]): Promise<LeaderEntry[]> {
+  const missing = entries.filter(e => e.draft_year === undefined).map(e => e.player_id);
+  const draftYears = missing.length
+    ? await getDraftYears(missing).catch(() => new Map<number, number | null>())
+    : new Map<number, number | null>();
+  return entries.map(e => ({
+    ...e,
+    draft_year: e.draft_year !== undefined ? e.draft_year : (draftYears.get(e.player_id) ?? null),
+  }));
 }
 
 export async function GET(request: Request) {
@@ -338,13 +315,13 @@ export async function GET(request: Request) {
     if (period !== "season") {
       const { startDate, endDate } = periodDates(period);
       const leaders = await fetchRollingLeaders(stat, startDate, endDate, season, limit);
-      return NextResponse.json(await enrichWithDraftYears(leaders, apiKey));
+      return NextResponse.json(await enrichWithDraftYears(leaders));
     }
 
     // Computed stats (season)
     if (stat === "pra" || stat === "stocks") {
       const leaders = await fetchComputedLeaders(stat, season, limit);
-      return NextResponse.json(await enrichWithDraftYears(leaders, apiKey));
+      return NextResponse.json(await enrichWithDraftYears(leaders));
     }
 
     // Core stats (season)
@@ -388,10 +365,11 @@ export async function GET(request: Request) {
           value: Math.round(l.value * 10) / 10,
           games_played: l.games_played,
           rank: l.rank,
+          draft_year: l.player.draft_year,
         };
       });
 
-    return NextResponse.json(await enrichWithDraftYears(leaders, apiKey));
+    return NextResponse.json(await enrichWithDraftYears(leaders));
   } catch (error) {
     console.error("Leaders error:", error);
     return NextResponse.json(

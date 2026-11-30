@@ -27,3 +27,13 @@ export const CURRENT_SEASON = seasonForDate()
 export function seasonLabel(season: number = CURRENT_SEASON): string {
   return `${season}-${String(season + 1).slice(-2)}`
 }
+
+/**
+ * True for a player in their first NBA season: drafted the summer that
+ * `season` began (2026 draft → 2026-27 rookies). Undrafted rookies have no
+ * draft year in BallDontLie, so they can't be distinguished and count as
+ * non-rookies.
+ */
+export function isRookie(draftYear: number | null | undefined, season: number): boolean {
+  return draftYear != null && draftYear === season
+}

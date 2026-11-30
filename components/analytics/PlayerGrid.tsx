@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react'
 import { STAT_DESCRIPTIONS } from '@/components/ui/StatHeader'
 import { Headshot } from './Headshot'
+import { isRookie } from '@/lib/constants'
 
 interface GridPlayer {
   player_id: number
@@ -25,9 +26,6 @@ interface GridPlayer {
   salary: number | null
   cap_pct: number | null
 }
-
-// Rookie cutoff: drafted within last 4 seasons
-const ROOKIE_CUTOFF_YEAR = 2022
 
 type SortKey = keyof GridPlayer | 'name' | 'mav'
 type SortDir = 'asc' | 'desc'
@@ -198,8 +196,8 @@ export function PlayerGrid({ season, postseason = false, onSelectPlayer, teamFil
     // Contract filter
     if (contractFilter !== 'all') {
       result = result.filter(p => {
-        const isRookie = p.draft_year != null && p.draft_year >= ROOKIE_CUTOFF_YEAR
-        return contractFilter === 'rookie' ? isRookie : !isRookie
+        const rookie = isRookie(p.draft_year, season)
+        return contractFilter === 'rookie' ? rookie : !rookie
       })
     }
 
@@ -228,7 +226,7 @@ export function PlayerGrid({ season, postseason = false, onSelectPlayer, teamFil
     })
 
     return sorted
-  }, [players, teamFilter, search, posFilter, contractFilter, sortKey, sortDir])
+  }, [players, teamFilter, search, posFilter, contractFilter, sortKey, sortDir, season])
 
   // Pagination
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))

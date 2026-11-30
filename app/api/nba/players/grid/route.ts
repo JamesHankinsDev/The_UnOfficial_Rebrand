@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getApiKey, CURRENT_SEASON, SALARY_CAP_USD, getTeamsMap } from '@/lib/balldontlie'
+import { getApiKey, CURRENT_SEASON, SALARY_CAP_USD, getTeamsMap, getDraftYears } from '@/lib/balldontlie'
 import { cached, cacheHeaders, TTL } from '@/lib/api-cache'
 import { bdlFetch, BdlRateLimitError, rateLimitResponse } from '@/lib/bdl-fetch'
 import { getNbaPersonIdMap, normalizePlayerName } from '@/lib/nba-persons'
@@ -25,7 +25,7 @@ function formatDate(d: Date): string {
 }
 
 interface RawLeader {
-  player: { id: number; first_name: string; last_name: string; position: string; team_id: number }
+  player: { id: number; first_name: string; last_name: string; position: string; team_id: number; draft_year?: number | null }
   value: number
   rank: number
   season: number
@@ -42,29 +42,6 @@ async function fetchLeadersForStat(stat: string, season: number): Promise<RawLea
     const json = await res.json()
     return json.data ?? json
   })
-}
-
-async function fetchDraftYears(playerIds: number[]): Promise<Map<number, number | null>> {
-  const map = new Map<number, number | null>()
-  const cacheKey = `draft-years-${[...playerIds].sort().join(',')}`
-  const data = await cached<{ id: number; draft_year: number | null }[]>(cacheKey, TTL.DAY, async () => {
-    const apiKey = getApiKey()
-    const results: { id: number; draft_year: number | null }[] = []
-    for (let i = 0; i < playerIds.length; i += 100) {
-      const batch = playerIds.slice(i, i + 100)
-      const url = new URL(`${BASE_URL}/players`)
-      for (const id of batch) url.searchParams.append('player_ids[]', String(id))
-      url.searchParams.set('per_page', '100')
-      const res = await bdlFetch(url.toString(), apiKey)
-      if (!res.ok) continue
-      const json = await res.json()
-      const players: { id: number; draft_year: number | null }[] = json.data ?? []
-      results.push(...players.map(p => ({ id: p.id, draft_year: p.draft_year ?? null })))
-    }
-    return results
-  })
-  for (const p of data) map.set(p.id, p.draft_year)
-  return map
 }
 
 async function fetchSalaryFromBdl(
@@ -165,7 +142,7 @@ async function enrichWithNbaIds(list: GridPlayer[]): Promise<void> {
 
 interface RawStat {
   pts: number; reb: number; ast: number; blk: number; stl: number; min: string
-  player: { id: number; first_name: string; last_name: string; position: string; team_id: number }
+  player: { id: number; first_name: string; last_name: string; position: string; team_id: number; draft_year?: number | null }
 }
 
 async function buildSeasonGrid(season: number, skipQualification = false): Promise<GridPlayer[]> {
@@ -241,7 +218,7 @@ async function buildSeasonGrid(season: number, skipQualification = false): Promi
       team_full_name: team?.full_name ?? '—',
       games_played: data.games_played,
       mpg: Math.round((mpgMap.get(playerId) ?? 0) * 10) / 10,
-      draft_year: null,
+      draft_year: data.player.draft_year ?? null,
       pts: Math.round(pts * 10) / 10,
       reb: Math.round(reb * 10) / 10,
       ast: Math.round(ast * 10) / 10,
@@ -258,18 +235,20 @@ async function buildSeasonGrid(season: number, skipQualification = false): Promi
 
   // Enrich with draft years + salaries in parallel
   const ids = qualified.map(p => p.player_id)
+  // Draft years come with BallDontLie rows; look up only rows that lack them
+  // (Firestore game logs), from the daily-cached active-player map.
+  const needDraftYear = qualified
+    .filter((p) => playerMap.get(p.player_id)?.player.draft_year === undefined)
+    .map((p) => p.player_id)
   const [draftYears, salaries] = await Promise.all([
-    fetchDraftYears(ids).catch((err) => {
-      if (err instanceof BdlRateLimitError) throw err
-      return new Map<number, number | null>()
-    }),
+    getDraftYears(needDraftYear).catch(() => new Map<number, number | null>()),
     fetchSalaries(ids).catch((err) => {
       if (err instanceof BdlRateLimitError) throw err
       return new Map<number, number | null>()
     }),
   ])
   for (const p of qualified) {
-    p.draft_year = draftYears.get(p.player_id) ?? null
+    if (draftYears.has(p.player_id)) p.draft_year = draftYears.get(p.player_id) ?? null
     const salary = salaries.get(p.player_id) ?? null
     p.salary = salary
     p.cap_pct = salary != null ? Math.round((salary / SALARY_CAP_USD) * 1000) / 10 : null
@@ -444,7 +423,7 @@ async function buildRollingGrid(
       team_full_name: team?.full_name ?? '—',
       games_played: gameCount,
       mpg: Math.round(mpg * 10) / 10,
-      draft_year: null,
+      draft_year: data.player.draft_year ?? null,
       pts: Math.round(pts * 10) / 10,
       reb: Math.round(reb * 10) / 10,
       ast: Math.round(ast * 10) / 10,
@@ -461,18 +440,20 @@ async function buildRollingGrid(
 
   // Enrich with draft years + salaries
   const ids = qualified.map(p => p.player_id)
+  // Draft years come with BallDontLie rows; look up only rows that lack them
+  // (Firestore game logs), from the daily-cached active-player map.
+  const needDraftYear = qualified
+    .filter((p) => playerGames.get(p.player_id)?.player.draft_year === undefined)
+    .map((p) => p.player_id)
   const [draftYears, salaries] = await Promise.all([
-    fetchDraftYears(ids).catch((err) => {
-      if (err instanceof BdlRateLimitError) throw err
-      return new Map<number, number | null>()
-    }),
+    getDraftYears(needDraftYear).catch(() => new Map<number, number | null>()),
     fetchSalaries(ids).catch((err) => {
       if (err instanceof BdlRateLimitError) throw err
       return new Map<number, number | null>()
     }),
   ])
   for (const p of qualified) {
-    p.draft_year = draftYears.get(p.player_id) ?? null
+    if (draftYears.has(p.player_id)) p.draft_year = draftYears.get(p.player_id) ?? null
     const salary = salaries.get(p.player_id) ?? null
     p.salary = salary
     p.cap_pct = salary != null ? Math.round((salary / SALARY_CAP_USD) * 1000) / 10 : null

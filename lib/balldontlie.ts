@@ -396,3 +396,68 @@ export async function getWeeklyLeagueContext(days = 7): Promise<LeagueWeekContex
       .slice(0, 6),
   }
 }
+
+// ── Draft years ──────────────────────────────────────────────────────────────
+//
+// BallDontLie's /leaders and /stats rows already embed draft_year on each
+// player, so callers should use that first. This lookup is only for rows that
+// lack it (e.g. game logs read from Firestore). One daily-cached map of every
+// active player covers almost everything in ~5 requests/day; the rare
+// inactive player (older seasons) is fetched once and memoized in-process.
+
+const missingDraftYears = new Map<number, number | null>()
+
+async function getActiveDraftYears(): Promise<Record<string, number | null>> {
+  const { cached, TTL } = await import('@/lib/api-cache')
+  return cached<Record<string, number | null>>('active-player-draft-years-v1', TTL.DAY, async () => {
+    const apiKey = getApiKey()
+    const out: Record<string, number | null> = {}
+    let cursor: number | null = null
+    for (let page = 0; page < 20; page++) {
+      const url = new URL(`${BASE_URL_V1}/players/active`)
+      url.searchParams.set('per_page', '100')
+      if (cursor != null) url.searchParams.set('cursor', String(cursor))
+      const res = await fetch(url.toString(), { headers: { Authorization: apiKey } })
+      if (!res.ok) throw new Error(`Active players API returned ${res.status}`)
+      const json = await res.json()
+      for (const p of (json.data ?? []) as { id: number; draft_year: number | null }[]) {
+        out[p.id] = p.draft_year ?? null
+      }
+      cursor = json.meta?.next_cursor ?? null
+      if (cursor == null) break
+    }
+    return out
+  })
+}
+
+/** draft_year for each requested player id (null = undrafted). */
+export async function getDraftYears(playerIds: number[]): Promise<Map<number, number | null>> {
+  const result = new Map<number, number | null>()
+  if (playerIds.length === 0) return result
+
+  const active = await getActiveDraftYears().catch(() => ({}) as Record<string, number | null>)
+  const missing: number[] = []
+  for (const id of playerIds) {
+    if (id in active) result.set(id, active[id])
+    else if (missingDraftYears.has(id)) result.set(id, missingDraftYears.get(id) ?? null)
+    else missing.push(id)
+  }
+
+  if (missing.length > 0) {
+    const apiKey = getApiKey()
+    for (let i = 0; i < missing.length; i += 100) {
+      const batch = missing.slice(i, i + 100)
+      const url = new URL(`${BASE_URL_V1}/players`)
+      for (const id of batch) url.searchParams.append('player_ids[]', String(id))
+      url.searchParams.set('per_page', '100')
+      const res = await fetch(url.toString(), { headers: { Authorization: apiKey } })
+      if (!res.ok) continue
+      const json = await res.json()
+      for (const p of (json.data ?? []) as { id: number; draft_year: number | null }[]) {
+        missingDraftYears.set(p.id, p.draft_year ?? null)
+        result.set(p.id, p.draft_year ?? null)
+      }
+    }
+  }
+  return result
+}

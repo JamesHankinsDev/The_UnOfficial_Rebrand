@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useEffect, useState, useMemo } from 'react'
-import { SALARY_CAP_USD, CURRENT_SEASON } from '@/lib/constants'
+import { SALARY_CAP_USD, isRookie } from '@/lib/constants'
 import { StatHeader } from '@/components/ui/StatHeader'
 
 interface LeaderEntry {
@@ -16,9 +16,6 @@ interface LeaderEntry {
   rank: number
   draft_year?: number | null
 }
-
-// Players drafted within the last 4 seasons are on rookie deals
-const ROOKIE_CUTOFF_YEAR = CURRENT_SEASON - 3  // e.g. 2026-27 season: 2023–2026 draftees
 
 interface ContractInfo {
   player_id: number
@@ -126,9 +123,8 @@ export function LeagueLeaders({ season, onSelectPlayer, teamFilter }: LeagueLead
   function applyContractFilter(list: LeaderEntry[]): LeaderEntry[] {
     if (contractFilter === 'all') return list
     return list.filter(l => {
-      const dy = l.draft_year
-      const isRookie = dy != null && dy >= ROOKIE_CUTOFF_YEAR
-      return contractFilter === 'rookie' ? isRookie : !isRookie
+      const rookie = isRookie(l.draft_year, season)
+      return contractFilter === 'rookie' ? rookie : !rookie
     })
   }
 
@@ -163,7 +159,7 @@ export function LeagueLeaders({ season, onSelectPlayer, teamFilter }: LeagueLead
       .slice(0, 20)
       .map((l, i) => ({ ...l, rank: i + 1 }))
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [leaders, valuePool, salaries, viewMode, contractFilter, teamFilter])
+  }, [leaders, valuePool, salaries, viewMode, contractFilter, teamFilter, season])
 
   const statLabel = statCategories.find(c => c.id === stat)?.label ?? stat.toUpperCase()
   const salariesReady = salaries.size > 0
