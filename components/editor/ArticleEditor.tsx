@@ -13,6 +13,7 @@ import { Timestamp } from 'firebase/firestore'
 import { RichTextEditor } from './RichTextEditor'
 import { ImageUploader } from './ImageUploader'
 import { AudioRecorder } from './AudioRecorder'
+import { DictationModal, type DictationDraftResult } from './DictationModal'
 import { TweetPreview } from '@/components/social/TweetPreview'
 import { Button } from '@/components/ui/Button'
 import { Input, Textarea } from '@/components/ui/Input'
@@ -59,6 +60,33 @@ export function ArticleEditor({ editId }: ArticleEditorProps) {
   const [coverImageUrl, setCoverImageUrl] = useState<string | null>(null)
   const [audioUrl, setAudioUrl] = useState<string | null>(null)
   const [sourceMode, setSourceMode] = useState(false)
+  const [dictationOpen, setDictationOpen] = useState(false)
+
+  const hasContent = content.replace(/<[^>]*>/g, '').trim().length > 0
+
+  const mergeContent = (html: string, mode: 'replace' | 'append') =>
+    setContent(prev => (mode === 'append' && hasContent ? `${prev}${html}` : html))
+
+  const applyDictationDraft = (draft: DictationDraftResult, mode: 'replace' | 'append') => {
+    mergeContent(draft.html, mode)
+    if (!title.trim() && draft.title) setTitle(draft.title)
+    if (!tweetPreview.trim() && draft.tweet) setTweetPreview(draft.tweet.slice(0, 240))
+    setSourceMode(false)
+    toast.success('Draft added. Give it a read before publishing.')
+  }
+
+  const insertTranscript = (text: string, mode: 'replace' | 'append') => {
+    const escape = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    const html = text
+      .split(/\n\s*\n/)
+      .map(p => p.trim())
+      .filter(Boolean)
+      .map(p => `<p>${escape(p)}</p>`)
+      .join('')
+    mergeContent(html, mode)
+    setSourceMode(false)
+  }
 
   // Auto-save (preserves current status)
   useEffect(() => {
@@ -199,7 +227,25 @@ export function ArticleEditor({ editId }: ArticleEditorProps) {
           >
             Source HTML
           </button>
+          <button
+            onClick={() => setDictationOpen(true)}
+            className="ml-auto px-3 py-1 text-xs font-mono rounded border border-[#1e1e2a] text-[#8a8a94] hover:text-[#fbbf24] hover:border-[#fbbf24]/40 transition-colors cursor-pointer"
+            title="Dictate and turn it into a draft"
+          >
+            🎙 Dictate
+          </button>
         </div>
+
+        <DictationModal
+          open={dictationOpen}
+          onClose={() => setDictationOpen(false)}
+          title={title}
+          series={series}
+          hasContent={hasContent}
+          getToken={async () => (user ? user.getIdToken() : null)}
+          onApplyDraft={applyDictationDraft}
+          onInsertTranscript={insertTranscript}
+        />
 
         {sourceMode ? (
           <textarea

@@ -1,6 +1,6 @@
 'use client'
 
-import React, { useCallback } from 'react'
+import React, { useCallback, useEffect } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
@@ -63,6 +63,14 @@ export function RichTextEditor({
       },
     },
   })
+
+  // Content can change from outside the editor (e.g. a dictated draft). Typing
+  // round-trips through onChange, so this only fires for external changes.
+  useEffect(() => {
+    if (editor && content !== editor.getHTML()) {
+      editor.commands.setContent(content, { emitUpdate: true })
+    }
+  }, [content, editor])
 
   const handleImageUpload = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
