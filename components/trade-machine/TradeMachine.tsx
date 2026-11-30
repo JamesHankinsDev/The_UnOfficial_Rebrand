@@ -7,6 +7,7 @@ import { TeamTradeColumn } from './TeamTradeColumn'
 import { TradeSummaryPanel } from './TradeSummaryPanel'
 import { WinImpactPanel } from './WinImpactPanel'
 import { Button } from '@/components/ui/Button'
+import { seasonLabel } from '@/lib/constants'
 
 export function TradeMachine() {
   const {
@@ -143,7 +144,7 @@ export function TradeMachine() {
           Salary cap: $154.6M | Luxury tax: $188.9M | 1st apron: $196.5M | 2nd apron: $204.1M
         </p>
         <p className="font-mono text-[10px] text-[#3a3a44]">
-          2025-26 season. Salary data via Ball Don&apos;t Lie. CBA rules are simplified estimates.
+          {seasonLabel()} season. Salary data via Ball Don&apos;t Lie. CBA rules are simplified estimates.
         </p>
       </div>
     </div>

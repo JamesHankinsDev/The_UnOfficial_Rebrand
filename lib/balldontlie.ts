@@ -1,10 +1,8 @@
 import { BalldontlieAPI } from '@balldontlie/sdk'
 
-/** NBA season year (2025 = the 2025-26 season) */
-export const CURRENT_SEASON = 2025
+import { CURRENT_SEASON, SALARY_CAP_USD } from './constants'
 
-/** 2025-26 NBA salary cap, in US dollars. */
-export const SALARY_CAP_USD = 154_647_000
+export { CURRENT_SEASON, SALARY_CAP_USD }
 
 const BASE_URL_V1 = 'https://api.balldontlie.io/v1'
 const BASE_URL_NBA = 'https://api.balldontlie.io/nba/v1'
@@ -293,4 +291,108 @@ export async function getWeeklyPlayerSnapshots(
   }
 
   return topSlice
+}
+
+// ── Weekly league context (team results over the last N days) ───────────────
+
+export interface TeamWeek {
+  team: string
+  wins: number
+  losses: number
+  ptsFor: number
+  ptsAgainst: number
+  /** Average point margin per game in the window. */
+  avgMargin: number
+}
+
+export interface NotableGame {
+  date: string
+  winner: string
+  loser: string
+  score: string
+  margin: number
+  overtime: boolean
+}
+
+export interface LeagueWeekContext {
+  startDate: string
+  endDate: string
+  gamesPlayed: number
+  teams: TeamWeek[]
+  blowouts: NotableGame[]
+  closeGames: NotableGame[]
+}
+
+/**
+ * Every final game in the last N days, rolled up into per-team records and
+ * the week's most lopsided and closest results. Gives the brief generators a
+ * league-wide view beyond individual player lines.
+ */
+export async function getWeeklyLeagueContext(days = 7): Promise<LeagueWeekContext> {
+  const end = new Date()
+  const start = new Date()
+  start.setDate(start.getDate() - days)
+  const startDate = formatDate(start)
+  const endDate = formatDate(end)
+
+  const api = getApi()
+  const games: Awaited<ReturnType<typeof api.nba.getGames>>['data'] = []
+  let cursor: number | undefined
+  for (let i = 0; i < 10; i++) {
+    const res = await api.nba.getGames({ start_date: startDate, end_date: endDate, per_page: 100, cursor })
+    games.push(...(res.data ?? []))
+    const next = (res.meta as { next_cursor?: number } | undefined)?.next_cursor
+    if (next == null) break
+    cursor = next
+  }
+
+  const finals = games.filter((g) => g.status === 'Final')
+  const byTeam = new Map<string, TeamWeek>()
+  const notable: NotableGame[] = []
+
+  for (const g of finals) {
+    const home = g.home_team.abbreviation
+    const away = g.visitor_team.abbreviation
+    const hs = g.home_team_score
+    const vs = g.visitor_team_score
+    for (const [team, pf, pa] of [
+      [home, hs, vs],
+      [away, vs, hs],
+    ] as const) {
+      const t = byTeam.get(team) ?? { team, wins: 0, losses: 0, ptsFor: 0, ptsAgainst: 0, avgMargin: 0 }
+      if (pf > pa) t.wins++
+      else t.losses++
+      t.ptsFor += pf
+      t.ptsAgainst += pa
+      byTeam.set(team, t)
+    }
+    const homeWon = hs > vs
+    notable.push({
+      date: g.date.slice(0, 10),
+      winner: homeWon ? home : away,
+      loser: homeWon ? away : home,
+      score: homeWon ? `${hs}-${vs}` : `${vs}-${hs}`,
+      margin: Math.abs(hs - vs),
+      overtime: (g.period ?? 4) > 4,
+    })
+  }
+
+  const teams = Array.from(byTeam.values())
+    .map((t) => {
+      const gp = t.wins + t.losses
+      return { ...t, avgMargin: gp ? Math.round(((t.ptsFor - t.ptsAgainst) / gp) * 10) / 10 : 0 }
+    })
+    .sort((a, b) => b.wins - a.wins || b.avgMargin - a.avgMargin)
+
+  const byMargin = [...notable].sort((a, b) => b.margin - a.margin)
+  return {
+    startDate,
+    endDate,
+    gamesPlayed: finals.length,
+    teams,
+    blowouts: byMargin.slice(0, 5),
+    closeGames: [...notable]
+      .sort((a, b) => Number(b.overtime) - Number(a.overtime) || a.margin - b.margin)
+      .slice(0, 6),
+  }
 }

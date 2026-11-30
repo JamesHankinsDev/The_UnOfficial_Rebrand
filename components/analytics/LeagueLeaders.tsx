@@ -1,7 +1,7 @@
 'use client'
 
 import React, { useEffect, useState, useMemo } from 'react'
-import { SALARY_CAP_USD } from '@/lib/constants'
+import { SALARY_CAP_USD, CURRENT_SEASON } from '@/lib/constants'
 import { StatHeader } from '@/components/ui/StatHeader'
 
 interface LeaderEntry {
@@ -18,7 +18,7 @@ interface LeaderEntry {
 }
 
 // Players drafted within the last 4 seasons are on rookie deals
-const ROOKIE_CUTOFF_YEAR = 2022  // 2025-26 season: 2022–2025 draftees
+const ROOKIE_CUTOFF_YEAR = CURRENT_SEASON - 3  // e.g. 2026-27 season: 2023–2026 draftees
 
 interface ContractInfo {
   player_id: number

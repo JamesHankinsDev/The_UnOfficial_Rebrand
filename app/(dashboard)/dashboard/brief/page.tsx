@@ -4,20 +4,27 @@ import React, { useEffect, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
-  getLatestBrief,
   getLatestBriefForType,
   type BriefArticleType,
   type BriefDoc,
   type ValuePlay,
   type ResidueItem,
+  type RadioSegment,
 } from "@/lib/firestore";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
+import { seasonForDate, seasonLabel } from "@/lib/constants";
+import {
+  ARCHIVED_TYPES,
+  MONDAY_ROTATION,
+  mondayArticleType,
+  rotationIndex,
+} from "@/lib/brief-schedule";
 
 // ── Tab config ──────────────────────────────────────────────────────────────
 
-type BadgeVariant = "gold" | "orange" | "green" | "blue";
+type BadgeVariant = "gold" | "orange" | "green" | "blue" | "red";
 
 interface BriefTab {
   type: BriefArticleType;
@@ -34,7 +41,7 @@ const TABS: BriefTab[] = [
     type: "value_meal",
     label: "Value Meal",
     badge: "gold",
-    schedule: "Every Monday",
+    schedule: "Monday · Week 1 of 4",
     color: "#fbbf24",
     playsLabel: "Top Value Plays",
     spirit: `Find the most underpriced player in the league right now. One subject, one thesis, one number that tells the whole story. PRA/CAP% is your lens — who is delivering All-Star output at a fraction of the cost? Ground it in the data, contextualize it against history, and connect it to why it matters for their team's construction. Medium length, data-forward, one clear argument.`,
@@ -43,7 +50,7 @@ const TABS: BriefTab[] = [
     type: "mix_tape",
     label: "Mix Tape",
     badge: "blue",
-    schedule: "Every Wednesday",
+    schedule: "Archived (was Wednesdays)",
     color: "#3b82f6",
     playsLabel: "Top Performances",
     spirit:
@@ -53,7 +60,7 @@ const TABS: BriefTab[] = [
     type: "residue",
     label: "Residue",
     badge: "green",
-    schedule: "Every Friday",
+    schedule: "Archived (was Fridays)",
     color: "#10b981",
     playsLabel: "What's Left Behind",
     spirit:
@@ -63,11 +70,41 @@ const TABS: BriefTab[] = [
     type: "picks_pops_rolls",
     label: "Picks, Pops & Rolls",
     badge: "orange",
-    schedule: "1st Friday of the Month",
+    schedule: "Monday · Week 4 of 4",
     color: "#f97316",
     playsLabel: "Key Plays",
     spirit:
-      "Three calls, one of each. A Pick is what you're backing this weekend — a player, a prop, a narrative bet. A Pop is the surprise worth watching, the thing most people are sleeping on. A Roll is the disappointment coming that nobody sees yet. Forward-looking, opinionated, accountable. You're putting a stake in the ground — own it.",
+      "Three calls, one of each. A Pick is what you're backing this week — a player, a prop, a narrative bet. A Pop is the surprise worth watching, the thing most people are sleeping on. A Roll is the disappointment coming that nobody sees yet. Forward-looking, opinionated, accountable. You're putting a stake in the ground — own it.",
+  },
+  {
+    type: "trajectory_twins",
+    label: "Trajectory Twins",
+    badge: "green",
+    schedule: "Monday · Week 2 of 4",
+    color: "#10b981",
+    playsLabel: "Twin Pairings",
+    spirit:
+      "Comparing player development arcs. Who is this player turning into, and who did it before them? Pick the pairing that's surprising but defensible — usually someone weird — and use the side-by-side numbers to show where the arcs rhyme and where they split.",
+  },
+  {
+    type: "ad_hoc",
+    label: "Ad-Hoc Story",
+    badge: "blue",
+    schedule: "Monday · Week 3 of 4",
+    color: "#a855f7",
+    playsLabel: "Story Candidates",
+    spirit:
+      "No series format this week. Find the one story around the league nobody else is writing yet — a team, a player, a coaching call, a trend — and make the case for it. Fresh, specific, and backed by a number.",
+  },
+  {
+    type: "radio_show",
+    label: "Radio Show",
+    badge: "red",
+    schedule: "Every Friday",
+    color: "#ef4444",
+    playsLabel: "Run of Show",
+    spirit:
+      "The week in the league, built to be talked through. Cold open, three or four segments, a hot take, and a closer — talking points written for the mic, with the stats to quote ready at hand.",
   },
 ];
 
@@ -86,12 +123,36 @@ function formatSalary(n: number | null): string {
 
 // ── Main page ───────────────────────────────────────────────────────────────
 
+type PageView = "monday" | "radio_show" | "mix_tape" | "residue";
+
+const PRIMARY_VIEWS: { view: PageView; label: string; color: string }[] = [
+  { view: "monday", label: "Monday Article", color: "#fbbf24" },
+  { view: "radio_show", label: "Radio Show", color: "#ef4444" },
+];
+
+/** Latest brief for a view; the Monday view is the newest across the rotation formats. */
+async function loadBriefForView(view: PageView): Promise<BriefDoc | null> {
+  if (view !== "monday") return getLatestBriefForType(view);
+  const latest = await Promise.all(MONDAY_ROTATION.map((t) => getLatestBriefForType(t)));
+  return latest.reduce<BriefDoc | null>(
+    (best, b) => (b && (!best || b.generatedAt.toMillis() > best.generatedAt.toMillis()) ? b : best),
+    null,
+  );
+}
+
+function initialView(): PageView {
+  const weekday = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    weekday: "long",
+  }).format(new Date());
+  return ["Friday", "Saturday", "Sunday"].includes(weekday) ? "radio_show" : "monday";
+}
+
 export default function BriefPage() {
-  const [activeTab, setActiveTab] = useState<BriefArticleType | null>(null);
+  const [view, setView] = useState<PageView>(initialView);
   const [brief, setBrief] = useState<BriefDoc | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [initialized, setInitialized] = useState(false);
   const [expandedPlay, setExpandedPlay] = useState<ValuePlay | null>(null);
   const [expansionText, setExpansionText] = useState("");
   const [expansionLoading, setExpansionLoading] = useState(false);
@@ -104,46 +165,35 @@ export default function BriefPage() {
   const [reframeError, setReframeError] = useState("");
   const [reframeOpen, setReframeOpen] = useState(false);
 
-  const tab = TABS.find((t) => t.type === activeTab) ?? TABS[0];
+  const [thisWeekType] = useState<BriefArticleType>(() => mondayArticleType());
+  const [thisWeekIndex] = useState(() => rotationIndex());
+  const shownType: BriefArticleType =
+    brief?.articleType ?? (view === "monday" ? thisWeekType : view);
+  const tab = TABS.find((t) => t.type === shownType) ?? TABS[0];
 
-  // On first load, fetch the most recent brief across all types and set the tab to match.
   useEffect(() => {
-    getLatestBrief()
-      .then((b) => {
-        if (b) {
-          setBrief(b);
-          setActiveTab(b.articleType);
-        } else {
-          setActiveTab("value_meal");
-        }
-      })
-      .catch(() => {
-        setActiveTab("value_meal");
-        setError("Could not load the brief. Try refreshing.");
-      })
-      .finally(() => {
-        setLoading(false);
-        setInitialized(true);
-      });
-  }, []);
-
-  // When the user clicks a different tab, fetch that type's latest brief.
-  // Skip if the initial load already provided the right brief.
-  useEffect(() => {
-    if (!initialized || activeTab == null) return;
+    let cancelled = false;
     setSelectedPlays(new Set());
     setReframeText("");
     setReframeError("");
     setReframeOpen(false);
-    if (brief?.articleType === activeTab) return;
     setLoading(true);
     setError("");
     setBrief(null);
-    getLatestBriefForType(activeTab)
-      .then(setBrief)
-      .catch(() => setError("Could not load the brief. Try refreshing."))
-      .finally(() => setLoading(false));
-  }, [activeTab, initialized]); // eslint-disable-line react-hooks/exhaustive-deps
+    loadBriefForView(view)
+      .then((b) => {
+        if (!cancelled) setBrief(b);
+      })
+      .catch(() => {
+        if (!cancelled) setError("Could not load the brief. Try refreshing.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [view]);
 
   async function openExpand(play: ValuePlay) {
     setExpandedPlay(play);
@@ -232,7 +282,7 @@ export default function BriefPage() {
     setReframeError("");
   }
 
-  const isMixTape = activeTab === "mix_tape";
+  const isMixTape = tab.type === "mix_tape";
   const selectable =
     isMixTape && brief != null && brief.content.topValuePlays.length >= 3;
 
@@ -244,29 +294,73 @@ export default function BriefPage() {
           Morning Brief
         </h1>
         <p className="text-sm text-[#5a5a64] font-mono">
-          Auto-generated from the last 7 days of game logs.
+          The last 7 days around the league. One article every Monday, one Radio Show every Friday.
         </p>
       </div>
 
       {/* Tab bar */}
-      <div className="flex gap-1 mb-8 overflow-x-auto pb-1">
-        {TABS.map((t) => (
+      <div className="flex flex-wrap items-center gap-1 mb-3">
+        {PRIMARY_VIEWS.map((v) => (
           <button
-            key={t.type}
-            onClick={() => setActiveTab(t.type)}
+            key={v.view}
+            onClick={() => setView(v.view)}
             className={`px-4 py-2 text-sm font-mono font-bold rounded-lg transition-all whitespace-nowrap cursor-pointer ${
-              activeTab === t.type
+              view === v.view
                 ? "text-[#0a0a0f]"
                 : "text-[#8a8a94] hover:text-[#e8e6e3] bg-[#111118] hover:bg-[#1e1e2a]"
             }`}
-            style={
-              activeTab === t.type ? { backgroundColor: t.color } : undefined
-            }
+            style={view === v.view ? { backgroundColor: v.color } : undefined}
           >
-            {t.label}
+            {v.label}
           </button>
         ))}
+        <span className="ml-4 text-[10px] font-mono uppercase tracking-widest text-[#3a3a44]">
+          Archive
+        </span>
+        {ARCHIVED_TYPES.map((t) => {
+          const cfg = TABS.find((x) => x.type === t);
+          if (!cfg) return null;
+          return (
+            <button
+              key={t}
+              onClick={() => setView(t as PageView)}
+              className={`px-2.5 py-1 text-xs font-mono rounded-md transition-colors cursor-pointer ${
+                view === t
+                  ? "text-[#e8e6e3] bg-[#1e1e2a]"
+                  : "text-[#5a5a64] hover:text-[#e8e6e3]"
+              }`}
+            >
+              {cfg.label}
+            </button>
+          );
+        })}
       </div>
+
+      {/* Monday rotation */}
+      {view === "monday" ? (
+        <div className="flex flex-wrap gap-2 mb-8">
+          {MONDAY_ROTATION.map((t, i) => {
+            const cfg = TABS.find((x) => x.type === t);
+            const current = i === thisWeekIndex;
+            return (
+              <div
+                key={t}
+                className="px-3 py-1.5 rounded-md border text-xs font-mono"
+                style={{
+                  borderColor: current ? cfg?.color : "#1e1e2a",
+                  color: current ? cfg?.color : "#5a5a64",
+                  background: current ? `${cfg?.color}14` : "transparent",
+                }}
+              >
+                Wk {i + 1} · {cfg?.label}
+                {current && " · this week"}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="mb-8" />
+      )}
 
       {/* Schedule tag + spirit */}
       <div className="mb-6">
@@ -289,7 +383,11 @@ export default function BriefPage() {
       ) : !brief ? (
         <EmptyState
           title="No brief yet"
-          body={`The ${tab.label} brief hasn't been generated yet. It will appear here after the next scheduled run.`}
+          body={
+            view === "monday"
+              ? `No Monday article brief yet. This week's format is ${tab.label}; it generates Monday morning.`
+              : `The ${tab.label} brief hasn't been generated yet. It will appear here after the next scheduled run.`
+          }
         />
       ) : (
         <BriefView
@@ -364,6 +462,10 @@ export default function BriefPage() {
   );
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** Briefs regenerate weekly per type; older than this means a cron run was missed. */
+const STALE_AFTER_DAYS = 8;
+
 // ── Sub-components ──────────────────────────────────────────────────────────
 
 function LoadingState() {
@@ -412,6 +514,7 @@ function BriefView({
   onReframe: () => void;
   onClearSelection: () => void;
 }) {
+  const [now] = useState(() => Date.now());
   const generatedDate = brief.generatedAt.toDate();
   const generatedLabel = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
@@ -423,8 +526,44 @@ function BriefView({
     hour12: true,
   }).format(generatedDate);
 
+  // The brief covers the 7 days of game logs before it was generated.
+  const etDate = (d: Date, opts: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", ...opts }).format(d);
+  const preparedFor = etDate(generatedDate, {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+  const windowStart = new Date(generatedDate.getTime() - 7 * DAY_MS);
+  const statsWindow = `${etDate(windowStart, { month: "short", day: "numeric" })} – ${etDate(generatedDate, { month: "short", day: "numeric" })}`;
+  const season = seasonLabel(seasonForDate(generatedDate));
+  const ageDays = Math.floor((now - generatedDate.getTime()) / DAY_MS);
+  const stale = ageDays >= STALE_AFTER_DAYS;
+
   return (
     <div className="space-y-8">
+      {/* Prepared-for header */}
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[#1e1e2a] pb-4">
+        <div>
+          <div
+            className="text-[10px] font-mono uppercase tracking-widest mb-1"
+            style={{ color: tab.color }}
+          >
+            Prepared for
+          </div>
+          <div className="font-mono font-bold text-xl text-[#e8e6e3]">{preparedFor}</div>
+          <div className="text-xs font-mono text-[#5a5a64] mt-1">
+            {season} season · Stats from {statsWindow}
+          </div>
+        </div>
+        {stale && (
+          <span className="text-xs font-mono px-2.5 py-1 rounded-md border border-[#f87171]/40 bg-[#f87171]/10 text-[#f87171]">
+            {ageDays} days old — newer brief not generated
+          </span>
+        )}
+      </div>
+
       {/* Narrative hook */}
       <section
         className="rounded-xl p-6 border"
@@ -460,7 +599,9 @@ function BriefView({
           )}
         </div>
 
-        {brief.content.residueItems && brief.content.residueItems.length > 0 ? (
+        {brief.content.radioSegments && brief.content.radioSegments.length > 0 ? (
+          <RadioRundown segments={brief.content.radioSegments} tab={tab} />
+        ) : brief.content.residueItems && brief.content.residueItems.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {brief.content.residueItems.map((item, i) => (
               <ResidueCard key={`${item.subject}-${i}`} item={item} tab={tab} />
@@ -666,6 +807,67 @@ function PlayCard({
       >
         Expand this angle →
       </Button>
+    </div>
+  );
+}
+
+const SEGMENT_LABEL: Record<RadioSegment["kind"], string> = {
+  cold_open: "Cold Open",
+  segment: "Segment",
+  hot_take: "Hot Take",
+  closer: "Closer",
+};
+
+function RadioRundown({ segments, tab }: { segments: RadioSegment[]; tab: BriefTab }) {
+  const total = segments.reduce((sum, s) => sum + (s.minutes ?? 0), 0);
+  let segmentNo = 0;
+  return (
+    <div className="space-y-3">
+      {total > 0 && (
+        <div className="text-xs font-mono text-[#5a5a64]">~{total} min total</div>
+      )}
+      {segments.map((seg, i) => {
+        const label =
+          seg.kind === "segment" ? `Segment ${++segmentNo}` : SEGMENT_LABEL[seg.kind];
+        return (
+          <div key={i} className="border border-[#1e1e2a] bg-[#111118] rounded-xl p-5">
+            <div className="flex items-baseline justify-between gap-3 mb-2">
+              <div
+                className="text-[10px] font-mono uppercase tracking-widest"
+                style={{ color: seg.kind === "hot_take" ? "#f97316" : tab.color }}
+              >
+                {label}
+              </div>
+              {seg.minutes != null && (
+                <span className="text-xs font-mono text-[#5a5a64]">{seg.minutes} min</span>
+              )}
+            </div>
+            <h3 className="font-mono font-bold text-[#e8e6e3] mb-3">{seg.title}</h3>
+            {seg.talkingPoints.length > 0 && (
+              <ul className="space-y-1.5 mb-3">
+                {seg.talkingPoints.map((pt, j) => (
+                  <li key={j} className="text-sm text-[#c8c6c3] leading-relaxed flex gap-2">
+                    <span style={{ color: tab.color }}>▸</span>
+                    <span>{pt}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {seg.keyStats.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {seg.keyStats.map((st, j) => (
+                  <span
+                    key={j}
+                    className="text-xs font-mono px-2 py-1 rounded-md bg-[#0a0a0f] border border-[#1e1e2a] text-[#e8e6e3]"
+                  >
+                    {st}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }

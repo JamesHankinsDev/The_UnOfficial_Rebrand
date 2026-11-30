@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { getApiKey } from '@/lib/balldontlie'
+import { getApiKey, CURRENT_SEASON } from '@/lib/balldontlie'
 import { cached, TTL } from '@/lib/api-cache'
 
 const BASE_URL = 'https://api.balldontlie.io/nba/v1'
@@ -18,8 +18,7 @@ async function fetchPlayerContract(id: string, apiKey: string): Promise<Contract
     const data = await res.json()
     const records: Record<string, number>[] = data.data ?? []
     if (!records.length) return { player_id: parseInt(id), salary: null }
-    const CURRENT = 2025
-    const current = records.find(r => r.season === CURRENT) ?? records[records.length - 1]
+    const current = records.find(r => r.season === CURRENT_SEASON) ?? records[records.length - 1]
     const salary = current.base_salary ?? current.cap_hit ?? null
     return { player_id: parseInt(id), salary }
   } catch {

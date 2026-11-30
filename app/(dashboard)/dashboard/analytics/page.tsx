@@ -10,6 +10,7 @@ import { PlayerGrid } from '@/components/analytics/PlayerGrid'
 import { HotColdStreaks } from '@/components/analytics/HotColdStreaks'
 import { PlayerWatchlist } from '@/components/analytics/PlayerWatchlist'
 import { TeamSalaryExplorer } from '@/components/analytics/TeamSalaryExplorer'
+import { CURRENT_SEASON } from '@/lib/constants'
 
 const tabs = [
   { id: 'overview', label: 'Overview' },
@@ -21,7 +22,7 @@ const tabs = [
 
 type TabId = (typeof tabs)[number]['id']
 
-const currentSeason = 2025
+const currentSeason = CURRENT_SEASON
 
 interface TeamSelection {
   abbreviation: string

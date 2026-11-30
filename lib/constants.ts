@@ -10,5 +10,20 @@ export const FIRST_APRON_USD = 196_531_000
 /** 2025-26 second apron (most restrictive tier). */
 export const SECOND_APRON_USD = 204_131_000
 
-/** Current NBA season year (2025 = the 2025-26 season). */
-export const CURRENT_SEASON = 2025
+/**
+ * NBA season year for a given date (2026 = the 2026-27 season).
+ * A new season starts in October; before that, the previous season
+ * (including its playoffs) is still "current".
+ */
+export function seasonForDate(date: Date = new Date()): number {
+  const year = date.getUTCFullYear()
+  return date.getUTCMonth() >= 9 ? year : year - 1
+}
+
+/** Current NBA season year (2026 = the 2026-27 season). Rolls over each October. */
+export const CURRENT_SEASON = seasonForDate()
+
+/** Display label for a season year, e.g. 2026 -> "2026-27". */
+export function seasonLabel(season: number = CURRENT_SEASON): string {
+  return `${season}-${String(season + 1).slice(-2)}`
+}

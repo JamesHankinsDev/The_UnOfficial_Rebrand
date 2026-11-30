@@ -6,7 +6,7 @@ import {
   validateResidueBrief,
 } from "./shared";
 
-const RESIDUE_SCHEMA = `Return your analysis strictly as a JSON object wrapped in a \`\`\`json fenced code block, matching this shape:
+export const RESIDUE_SCHEMA = `Return your analysis strictly as a JSON object wrapped in a \`\`\`json fenced code block, matching this shape:
 
 {
   "narrativeHook": "string — the punchy opening line or two that frames the week",

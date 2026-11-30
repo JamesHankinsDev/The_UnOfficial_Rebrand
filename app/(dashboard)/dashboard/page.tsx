@@ -23,6 +23,9 @@ const BRIEF_META: Record<
   mix_tape: { label: 'Mix Tape', color: '#3b82f6' },
   residue: { label: 'Residue', color: '#10b981' },
   picks_pops_rolls: { label: 'Picks Pops & Rolls', color: '#f97316' },
+  trajectory_twins: { label: 'Trajectory Twins', color: '#10b981' },
+  ad_hoc: { label: 'Ad-Hoc Story', color: '#a855f7' },
+  radio_show: { label: 'Radio Show', color: '#ef4444' },
 }
 
 function greeting(): string {

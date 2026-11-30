@@ -1,6 +1,13 @@
 import Anthropic from '@anthropic-ai/sdk'
-import type { PlayerSnapshot } from '../balldontlie'
-import type { BriefContent, ValuePlay, ResidueItem, ResidueCategory } from '../firestore'
+import type { PlayerSnapshot, LeagueWeekContext } from '../balldontlie'
+import type {
+  BriefContent,
+  ValuePlay,
+  ResidueItem,
+  ResidueCategory,
+  RadioSegment,
+  RadioSegmentKind,
+} from '../firestore'
 
 const MODEL = 'claude-haiku-4-5'
 const EXPAND_MODEL = 'claude-haiku-4-5'
@@ -143,7 +150,17 @@ const VALID_RESIDUE_CATEGORIES = new Set<ResidueCategory>([
   'player', 'team', 'coaching', 'trend', 'league',
 ])
 
-export function validateResidueBrief(raw: unknown): BriefContent {
+/** Compact JSON of the week's team records and notable results, for prompts. */
+export function buildLeaguePayload(league: LeagueWeekContext): string {
+  return JSON.stringify(league, null, 2)
+}
+
+function stringList(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []
+}
+
+export function validateResidueBrief(raw: unknown, opts?: { minItems?: number }): BriefContent {
+  const minItems = opts?.minItems ?? 10
   if (!raw || typeof raw !== 'object') {
     throw new Error('Brief response was not a JSON object')
   }
@@ -151,8 +168,8 @@ export function validateResidueBrief(raw: unknown): BriefContent {
   if (typeof r.narrativeHook !== 'string') {
     throw new Error('Brief missing narrativeHook')
   }
-  if (!Array.isArray(r.residueItems) || r.residueItems.length < 10) {
-    throw new Error('Brief needs at least 10 residueItems')
+  if (!Array.isArray(r.residueItems) || r.residueItems.length < minItems) {
+    throw new Error(`Brief needs at least ${minItems} residueItems`)
   }
 
   const residueItems: ResidueItem[] = (
@@ -190,6 +207,40 @@ export function validateResidueBrief(raw: unknown): BriefContent {
     injuryContext: typeof r.injuryContext === 'string' ? (r.injuryContext as string) : '',
     tweetableBlurbs,
     residueItems,
+  }
+}
+
+const VALID_SEGMENT_KINDS = new Set<RadioSegmentKind>(['cold_open', 'segment', 'hot_take', 'closer'])
+
+export function validateRadioBrief(raw: unknown): BriefContent {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('Brief response was not a JSON object')
+  }
+  const r = raw as Record<string, unknown>
+  if (typeof r.narrativeHook !== 'string') {
+    throw new Error('Brief missing narrativeHook')
+  }
+  if (!Array.isArray(r.radioSegments) || r.radioSegments.length < 4) {
+    throw new Error('Radio Show brief needs at least 4 radioSegments')
+  }
+  const radioSegments: RadioSegment[] = (r.radioSegments as Array<Record<string, unknown>>).map((s, i) => {
+    if (!s || typeof s !== 'object') throw new Error(`radioSegments[${i}] is not an object`)
+    const kind = String(s.kind ?? 'segment')
+    return {
+      kind: (VALID_SEGMENT_KINDS.has(kind as RadioSegmentKind) ? kind : 'segment') as RadioSegmentKind,
+      title: String(s.title ?? ''),
+      minutes: typeof s.minutes === 'number' ? s.minutes : null,
+      talkingPoints: stringList(s.talkingPoints),
+      keyStats: stringList(s.keyStats),
+    }
+  })
+  return {
+    narrativeHook: r.narrativeHook as string,
+    topValuePlays: [],
+    dataAnomalies: stringList(r.dataAnomalies),
+    injuryContext: typeof r.injuryContext === 'string' ? r.injuryContext : '',
+    tweetableBlurbs: stringList(r.tweetableBlurbs),
+    radioSegments,
   }
 }
 

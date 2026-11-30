@@ -26,44 +26,113 @@ interface GameDoc {
   visitorScore: number
 }
 
-function weekRange(offset: number): { monday: Date; sunday: Date } {
-  const now = new Date()
-  const dow = now.getDay() // 0 = Sun, 1 = Mon
-  const daysSinceMonday = (dow + 6) % 7
-  const monday = new Date(now)
-  monday.setDate(now.getDate() - daysSinceMonday + offset * 7)
-  monday.setHours(0, 0, 0, 0)
-  const sunday = new Date(monday)
-  sunday.setDate(monday.getDate() + 6)
-  return { monday, sunday }
+/** BallDontLie /games row, as returned by /api/nba/games. */
+interface RawGame {
+  id: number
+  date: string
+  season: number
+  postseason: boolean
+  status: string | null
+  period: number | null
+  time: string | null
+  home_team: { id: number; abbreviation: string; full_name: string }
+  visitor_team: { id: number; abbreviation: string; full_name: string }
+  home_team_score: number | null
+  visitor_team_score: number | null
 }
 
-function formatWeekLabel(monday: Date, sunday: Date): string {
-  const sameMonth = monday.getMonth() === sunday.getMonth()
-  const m = monday.toLocaleDateString('en-US', { month: 'short' })
-  const s = sunday.toLocaleDateString('en-US', { month: 'short' })
-  if (sameMonth) return `${m} ${monday.getDate()}–${sunday.getDate()}`
-  return `${m} ${monday.getDate()} – ${s} ${sunday.getDate()}`
+// Mirrors backend/src/sinks/games.ts so REST and Firestore rows are interchangeable.
+function rawToDoc(raw: RawGame): GameDoc {
+  return {
+    gameId: raw.id,
+    gameDate: raw.date.slice(0, 10),
+    season: raw.season,
+    postseason: raw.postseason,
+    status: raw.status ?? '',
+    period: raw.period ?? 0,
+    time: raw.time,
+    homeTeam: { id: raw.home_team.id, abbr: raw.home_team.abbreviation, fullName: raw.home_team.full_name },
+    visitorTeam: { id: raw.visitor_team.id, abbr: raw.visitor_team.abbreviation, fullName: raw.visitor_team.full_name },
+    homeScore: raw.home_team_score ?? 0,
+    visitorScore: raw.visitor_team_score ?? 0,
+  }
 }
 
-function formatDayHeader(date: Date, isToday: boolean): string {
+const WINDOW_DAYS = 7
+const REFRESH_MS = 60_000
+
+/** Rolling 7-day window ending today; each offset step moves it back 7 days. */
+function windowRange(offset: number): { start: Date; end: Date } {
+  const end = new Date()
+  end.setHours(0, 0, 0, 0)
+  end.setDate(end.getDate() - offset * WINDOW_DAYS)
+  const start = new Date(end)
+  start.setDate(end.getDate() - (WINDOW_DAYS - 1))
+  return { start, end }
+}
+
+function formatRangeLabel(start: Date, end: Date): string {
+  const sameMonth = start.getMonth() === end.getMonth()
+  const m = start.toLocaleDateString('en-US', { month: 'short' })
+  const e = end.toLocaleDateString('en-US', { month: 'short' })
+  if (sameMonth) return `${m} ${start.getDate()}–${end.getDate()}`
+  return `${m} ${start.getDate()} – ${e} ${end.getDate()}`
+}
+
+function formatDayHeader(date: Date, isToday: boolean, isYesterday: boolean): string {
   if (isToday) return 'Today'
+  if (isYesterday) return 'Yesterday'
   return date.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })
 }
 
 export function ScoresDrawer() {
   const [open, setOpen] = useState(false)
-  const [weekOffset, setWeekOffset] = useState(0)
-  const [games, setGames] = useState<GameDoc[]>([])
+  const [offset, setOffset] = useState(0)
+  const [restGames, setRestGames] = useState<GameDoc[]>([])
+  const [liveGames, setLiveGames] = useState<GameDoc[]>([])
+  const [loading, setLoading] = useState(true)
 
-  const { monday, sunday } = useMemo(() => weekRange(weekOffset), [weekOffset])
-  const startDate = useMemo(() => localDateString(monday), [monday])
-  const endDate = useMemo(() => localDateString(sunday), [sunday])
+  const { start, end } = useMemo(() => windowRange(offset), [offset])
+  const startDate = useMemo(() => localDateString(start), [start])
+  const endDate = useMemo(() => localDateString(end), [end])
   const today = useMemo(() => localDateString(new Date()), [])
+  const yesterday = useMemo(() => {
+    const d = new Date()
+    d.setDate(d.getDate() - 1)
+    return localDateString(d)
+  }, [])
 
-  // Live Firestore subscription for the selected week. Each cadence tick
-  // from the Railway poller surfaces here automatically — no polling.
+  // Baseline: BallDontLie via our cached API route. Works even when the
+  // Railway poller isn't writing to Firestore. Refreshes while the window
+  // includes today so in-progress scores keep moving.
   useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      try {
+        const res = await fetch(`/api/nba/games?start=${startDate}&end=${endDate}`)
+        if (!res.ok) throw new Error(`games ${res.status}`)
+        const rows = (await res.json()) as RawGame[]
+        if (!cancelled) setRestGames(rows.map(rawToDoc))
+      } catch (err) {
+        console.warn('[scores] fetch error:', err)
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    setLoading(true)
+    setRestGames([])
+    load()
+    const timer = offset === 0 ? setInterval(load, REFRESH_MS) : undefined
+    return () => {
+      cancelled = true
+      if (timer) clearInterval(timer)
+    }
+  }, [startDate, endDate, offset])
+
+  // Live layer: Firestore docs written by the Railway poller, when it's
+  // running. These override REST rows for the same game.
+  useEffect(() => {
+    setLiveGames([])
     const q = query(
       collection(db, 'games'),
       where('gameDate', '>=', startDate),
@@ -72,21 +141,22 @@ export function ScoresDrawer() {
     )
     const unsub = onSnapshot(
       q,
-      (snap) => {
-        const rows: GameDoc[] = []
-        for (const doc of snap.docs) rows.push(doc.data() as GameDoc)
-        setGames(rows)
-      },
-      (err) => {
-        console.warn('[scores] snapshot error:', err)
-      },
+      (snap) => setLiveGames(snap.docs.map((doc) => doc.data() as GameDoc)),
+      (err) => console.warn('[scores] snapshot error:', err),
     )
     return unsub
   }, [startDate, endDate])
 
+  const games = useMemo(() => {
+    const merged = new Map<number, GameDoc>()
+    for (const g of restGames) merged.set(g.gameId, g)
+    for (const g of liveGames) merged.set(g.gameId, g)
+    return Array.from(merged.values())
+  }, [restGames, liveGames])
+
   const liveCount = games.filter((g) => isGameLive(g.status)).length
 
-  // Group games by gameDate for day-by-day rendering.
+  // Group by gameDate, newest day first; every day renders even when empty.
   const byDay = useMemo(() => {
     const groups = new Map<string, GameDoc[]>()
     for (const g of games) {
@@ -94,27 +164,17 @@ export function ScoresDrawer() {
       list.push(g)
       groups.set(g.gameDate, list)
     }
-    // Emit Mon → Sun even when a day has no games, so the layout is
-    // stable and users can see "no games" rather than a gap.
     const days: { dateStr: string; date: Date; games: GameDoc[] }[] = []
-    for (let i = 0; i < 7; i++) {
-      const d = new Date(monday)
-      d.setDate(monday.getDate() + i)
+    for (let i = 0; i < WINDOW_DAYS; i++) {
+      const d = new Date(end)
+      d.setDate(end.getDate() - i)
       const dateStr = localDateString(d)
       days.push({ dateStr, date: d, games: groups.get(dateStr) ?? [] })
     }
     return days
-  }, [games, monday])
+  }, [games, end])
 
-  const totalGames = games.length
-  if (totalGames === 0 && weekOffset === 0) {
-    // No current-week data yet (cold start). Hide the toggle rather than
-    // render an empty drawer; it reappears as soon as the poller writes.
-    return null
-  }
-
-  const weekLabel =
-    weekOffset === 0 ? 'This Week' : formatWeekLabel(monday, sunday)
+  const windowLabel = offset === 0 ? 'Last 7 Days' : formatRangeLabel(start, end)
 
   return (
     <>
@@ -150,27 +210,28 @@ export function ScoresDrawer() {
           </button>
         </div>
 
-        {/* Week navigation */}
+        {/* 7-day window navigation */}
         <div className="sticky top-[49px] bg-[#0a0a0f] border-b border-[#1e1e2a] px-4 py-2.5 flex items-center justify-between z-10">
           <button
-            onClick={() => setWeekOffset((o) => o - 1)}
+            onClick={() => setOffset((o) => o + 1)}
             className="font-mono text-[#8a8a94] hover:text-[#fbbf24] transition-colors text-sm px-2 py-1"
-            aria-label="Previous week"
+            aria-label="Previous 7 days"
           >
             ◀
           </button>
           <div className="flex flex-col items-center">
             <span className="font-mono text-[10px] text-[#5a5a64] tracking-widest uppercase">
-              {weekLabel}
+              {windowLabel}
             </span>
             <span className="font-mono text-[9px] text-[#3a3a44]">
-              {formatWeekLabel(monday, sunday)}
+              {formatRangeLabel(start, end)}
             </span>
           </div>
           <button
-            onClick={() => setWeekOffset((o) => o + 1)}
-            className="font-mono text-[#8a8a94] hover:text-[#fbbf24] transition-colors text-sm px-2 py-1"
-            aria-label="Next week"
+            onClick={() => setOffset((o) => Math.max(0, o - 1))}
+            disabled={offset === 0}
+            className="font-mono text-[#8a8a94] hover:text-[#fbbf24] disabled:opacity-30 disabled:hover:text-[#8a8a94] transition-colors text-sm px-2 py-1"
+            aria-label="Next 7 days"
           >
             ▶
           </button>
@@ -179,6 +240,7 @@ export function ScoresDrawer() {
         <div className="px-4 py-4">
           {byDay.map(({ dateStr, date, games: dayGames }) => {
             const isToday = dateStr === today
+            const isYesterday = dateStr === yesterday
             return (
               <div key={dateStr} className="mb-5">
                 <h3
@@ -186,10 +248,12 @@ export function ScoresDrawer() {
                     isToday ? 'text-[#fbbf24]' : 'text-[#5a5a64]'
                   }`}
                 >
-                  {formatDayHeader(parseLocalDate(dateStr) ?? date, isToday)}
+                  {formatDayHeader(parseLocalDate(dateStr) ?? date, isToday, isYesterday)}
                 </h3>
                 {dayGames.length === 0 ? (
-                  <p className="font-mono text-xs text-[#3a3a44]">No games</p>
+                  <p className="font-mono text-xs text-[#3a3a44]">
+                    {loading ? 'Loading…' : 'No games'}
+                  </p>
                 ) : (
                   <div className="flex flex-col gap-2">
                     {dayGames.map((g) => (

@@ -5,12 +5,13 @@ import {
   buildSnapshotPayload,
   jsonSchemaInstruction,
 } from "./shared";
+import { SALARY_CAP_USD } from "../constants";
 
 export { expandPlay as expandValuePlay } from "./shared";
 
 const SYSTEM_PROMPT = `You are the data engine for The UnOfficial's Monday Morning Value Meal column.
 
-Surface the top value plays from the last 7 days using PRA/CAP% as the primary lens (current salary cap: $154.6M). For each candidate:
+Surface the top value plays from the last 7 days using PRA/CAP% as the primary lens (current salary cap: $${(SALARY_CAP_USD / 1e6).toFixed(1)}M). For each candidate:
 - Calculate PRA (pts + reb + ast) from the last 7 days and season averages
 - Calculate PRA/CAP% (PRA divided by player salary as % of cap)
 - Flag if the player is on a rookie deal, extension year, or expiring contract
@@ -29,7 +30,7 @@ export async function generateValueMealBrief(
   return generateBrief({
     systemPrompt: SYSTEM_PROMPT,
     snapshots,
-    userMessage: `Today is ${today}.
+    userMessage: `Today is ${today} (Monday — Value Meal week).
 
 Here is the last 7 days of NBA player data, already filtered to qualifying rotation players (≥15 MPG, ≥3 GP) and ranked by PRA:
 

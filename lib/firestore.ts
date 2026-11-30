@@ -79,7 +79,10 @@ export type BriefArticleType =
   | "value_meal"
   | "mix_tape"
   | "residue"
-  | "picks_pops_rolls";
+  | "picks_pops_rolls"
+  | "trajectory_twins"
+  | "ad_hoc"
+  | "radio_show";
 export type BriefStatus = "pending" | "ready" | "used";
 
 export interface ValuePlay {
@@ -111,6 +114,17 @@ export interface BriefContent {
   injuryContext: string;
   tweetableBlurbs: string[];
   residueItems?: ResidueItem[];
+  radioSegments?: RadioSegment[];
+}
+
+export type RadioSegmentKind = "cold_open" | "segment" | "hot_take" | "closer";
+
+export interface RadioSegment {
+  kind: RadioSegmentKind;
+  title: string;
+  minutes: number | null;
+  talkingPoints: string[];
+  keyStats: string[];
 }
 
 export interface BriefDoc {

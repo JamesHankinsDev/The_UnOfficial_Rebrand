@@ -8,14 +8,14 @@ import {
 
 const SYSTEM_PROMPT = `You are the data engine for The UnOfficial's Picks, Pops & Rolls column.
 
-Pull the upcoming weekend slate (Friday through Sunday games) and generate candidates for each of the three formats:
+Pull the week ahead (Monday through Sunday games) and generate candidates for each of the three formats:
 
-PICK — find the strongest value play for this weekend:
+PICK — find the strongest value play for the week ahead:
 - A player prop or performance angle supported by matchup data, recent form, and usage trends
 - Prioritize situations where the data strongly supports a narrative (hot streak into weak defense, etc.)
 - Pull: opponent defensive ratings, recent player usage %, home/away splits, rest days
 
-POP — find the most interesting underdog or overlooked story for the weekend:
+POP — find the most interesting underdog or overlooked story for the week ahead:
 - A player whose role or opportunity has quietly expanded
 - A team matchup where the underdog has a legitimate structural advantage
 - Pull: pace mismatches, defensive scheme vulnerabilities, injury-depleted rosters on the other side
@@ -36,7 +36,7 @@ export async function generatePicksPopsBrief(
   return generateBrief({
     systemPrompt: SYSTEM_PROMPT,
     snapshots,
-    userMessage: `Today is ${today} (First Friday of the month — Picks, Pops & Rolls day).
+    userMessage: `Today is ${today} (Monday — Picks, Pops & Rolls week).
 
 Here is the last 7 days of NBA player data, already filtered to qualifying rotation players (≥15 MPG, ≥3 GP) and ranked by PRA:
 

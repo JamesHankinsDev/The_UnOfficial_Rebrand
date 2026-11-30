@@ -1,11 +1,20 @@
 import { NextResponse } from 'next/server'
-import { getWeeklyPlayerSnapshots } from '@/lib/balldontlie'
+import {
+  getWeeklyPlayerSnapshots,
+  getWeeklyLeagueContext,
+  type LeagueWeekContext,
+  type PlayerSnapshot,
+} from '@/lib/balldontlie'
 import { generateValueMealBrief } from '@/lib/generators/valueMealBrief'
 import { generateMixTapeBrief } from '@/lib/generators/mixTapeBrief'
 import { generateResidueBrief } from '@/lib/generators/residueBrief'
 import { generatePicksPopsBrief } from '@/lib/generators/picksPopsBrief'
+import { generateTrajectoryTwinsBrief } from '@/lib/generators/trajectoryTwinsBrief'
+import { generateAdHocBrief } from '@/lib/generators/adHocBrief'
+import { generateRadioShowBrief } from '@/lib/generators/radioShowBrief'
 import { saveBrief } from '@/lib/briefs-server'
-import type { BriefArticleType, BriefDay, BriefContent } from '@/lib/firestore'
+import { briefDayFor, defaultBriefType } from '@/lib/brief-schedule'
+import type { BriefArticleType, BriefContent } from '@/lib/firestore'
 
 export const runtime = 'nodejs'
 // Claude + web search + contract fetches can exceed the default 10s limit.
@@ -18,52 +27,23 @@ function authorized(request: Request): boolean {
   return header === `Bearer ${secret}`
 }
 
-const TYPE_TO_DAY: Record<BriefArticleType, BriefDay> = {
-  value_meal: 'monday',
-  mix_tape: 'wednesday',
-  residue: 'friday',
-  picks_pops_rolls: 'friday',
-}
+type Generator = (snapshots: PlayerSnapshot[], league?: LeagueWeekContext) => Promise<BriefContent>
 
-const GENERATORS: Record<
-  BriefArticleType,
-  (snapshots: Awaited<ReturnType<typeof getWeeklyPlayerSnapshots>>) => Promise<BriefContent>
-> = {
+// Scheduled: Monday rotation (value_meal → trajectory_twins → ad_hoc →
+// picks_pops_rolls) and Friday radio_show — see lib/brief-schedule.ts.
+// mix_tape and residue are archived but can still be run by hand with ?type=.
+const GENERATORS: Record<BriefArticleType, Generator> = {
   value_meal: generateValueMealBrief,
+  trajectory_twins: generateTrajectoryTwinsBrief,
+  ad_hoc: generateAdHocBrief,
+  picks_pops_rolls: generatePicksPopsBrief,
+  radio_show: generateRadioShowBrief,
   mix_tape: generateMixTapeBrief,
   residue: generateResidueBrief,
-  picks_pops_rolls: generatePicksPopsBrief,
 }
 
-/**
- * Determine the default article type based on the current day.
- * Monday → value_meal, Wednesday → mix_tape
- * Friday → picks_pops_rolls if first Friday of the month, otherwise residue
- */
-function defaultArticleType(): BriefArticleType {
-  const now = new Date()
-  const etDay = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/New_York',
-    weekday: 'long',
-  })
-    .format(now)
-    .toLowerCase()
-
-  if (etDay === 'monday') return 'value_meal'
-  if (etDay === 'wednesday') return 'mix_tape'
-  if (etDay === 'friday') {
-    // First Friday of the month → picks_pops_rolls
-    const etDate = parseInt(
-      new Intl.DateTimeFormat('en-US', {
-        timeZone: 'America/New_York',
-        day: 'numeric',
-      }).format(now),
-      10,
-    )
-    return etDate <= 7 ? 'picks_pops_rolls' : 'residue'
-  }
-  return 'value_meal'
-}
+/** Formats whose prompts use the league-wide team context. */
+const NEEDS_LEAGUE = new Set<BriefArticleType>(['trajectory_twins', 'ad_hoc', 'radio_show'])
 
 async function handleGenerate(request: Request) {
   if (!authorized(request)) {
@@ -74,7 +54,7 @@ async function handleGenerate(request: Request) {
     const { searchParams } = new URL(request.url)
     const typeParam = searchParams.get('type') as BriefArticleType | null
     const articleType: BriefArticleType =
-      typeParam && typeParam in GENERATORS ? typeParam : defaultArticleType()
+      typeParam && typeParam in GENERATORS ? typeParam : defaultBriefType()
 
     const snapshots = await getWeeklyPlayerSnapshots()
     if (snapshots.length === 0) {
@@ -84,10 +64,12 @@ async function handleGenerate(request: Request) {
       )
     }
 
+    const league = NEEDS_LEAGUE.has(articleType) ? await getWeeklyLeagueContext() : undefined
+
     const generate = GENERATORS[articleType]
-    const content = await generate(snapshots)
+    const content = await generate(snapshots, league)
     const id = await saveBrief({
-      day: TYPE_TO_DAY[articleType],
+      day: briefDayFor(articleType),
       articleType,
       content,
     })
